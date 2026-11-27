@@ -169,3 +169,18 @@ test("brut modifié en cours d'année : prorata et rappel", () => {
   assert.equal(s.montant, Math.round(brutAn * RATIOS.cadre));
   assert.equal(s.source, "periodes");
 });
+
+test("augmentation rétroactive après le dernier bulletin : mois restants + rappel", () => {
+  const oct = { mois: 10, annee: 2026, brutMois: 3500, cumulBrut: 35000, cumulNetImposable: 26000 };
+  // 42 000 -> 45 000 € par an au 1er octobre, versée avec rappel sur le bulletin de novembre.
+  const s = salaireImposable({ cadre: true, bulletins: [oct], hausse: { ancien: 42000, nouveau: 45000, mois: 10, versement: 11 } }, 2026);
+  assert.ok(Math.abs(s.montant - (26000 + 2 * 3500 * 0.74286 + 250 * 3 * RATIOS.cadre)) < 2);
+  // Une fois le bulletin de novembre importé (hausse visible), elle n'est plus ajoutée.
+  const nov = { mois: 11, annee: 2026, brutMois: 3750, cumulBrut: 39000, cumulNetImposable: 29000 };
+  const s2 = salaireImposable({ cadre: true, bulletins: [oct, nov], hausse: { ancien: 42000, nouveau: 45000, mois: 10, versement: 11 } }, 2026);
+  assert.equal(s2.extraNet, 0);
+  // Augmentation future (mars) vue depuis le bulletin de janvier : 10 mois, pas de rappel.
+  const jan = { mois: 1, annee: 2026, brutMois: 3500, cumulBrut: 3500, cumulNetImposable: 2700 };
+  const s3 = salaireImposable({ cadre: true, bulletins: [jan], hausse: { ancien: 42000, nouveau: 45000, mois: 3, versement: 3 } }, 2026);
+  assert.ok(Math.abs(s3.extraNet - 250 * 10 * RATIOS.cadre) < 0.01);
+});

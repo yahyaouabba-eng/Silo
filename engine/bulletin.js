@@ -276,14 +276,29 @@ export function salaireImposable(cfg, annee) {
     const brutMois = v(d.brutMoisHabituel) || v(d.brutMois) || (d.cumulBrut ? d.cumulBrut / d.mois : 0);
     const netMois = ratio !== null && brutMois ? brutMois * ratio : v(d.netImposableMois);
     const primes = v(cfg.primes) * (ratio ?? RATIOS.cadre);
-    const montant = Math.round(d.cumulNetImposable + netMois * reste + (reste ? primes : 0));
+    // Changement de salaire pas encore visible sur le dernier bulletin (augmentation, éventuellement rétroactive).
+    const h = cfg.hausse;
+    let extraNet = 0, texteHausse = "";
+    if (h && v(h.nouveau) > 0 && v(h.ancien) > 0 && h.mois >= 1 && h.mois <= 12) {
+      const versement = h.versement || Math.max(h.mois, d.mois + 1);
+      if (d.mois >= versement) texteHausse = ` Changement de salaire déjà visible sur ce bulletin.`;
+      else {
+        const delta = (v(h.nouveau) - v(h.ancien)) / 12;
+        const moisFuturs = Math.max(0, 12 - Math.max(h.mois, d.mois + 1) + 1);
+        const moisRappel = h.mois <= d.mois && versement <= 12 ? d.mois - h.mois + 1 : 0;
+        const rH = cfg.cadre === false ? RATIOS.non_cadre : RATIOS.cadre;
+        extraNet = delta * (moisFuturs + moisRappel) * rH;
+        texteHausse = ` + changement de salaire : ${fmtE(delta)} brut par mois × ${moisFuturs} mois${moisRappel ? ` + rappel de ${moisRappel} mois` : ""}, × ${String(rH * 100).replace(".", ",")} % = ${fmtE(extraNet)}`;
+      }
+    }
+    const montant = Math.round(d.cumulNetImposable + netMois * reste + (reste ? primes : 0) + extraNet);
     const pasMois = v(d.pasMois);
-    const pas = d.cumulPAS != null ? r2(v(d.cumulPAS) + pasMois * reste) : null;
+    const pas = d.cumulPAS != null ? r2(v(d.cumulPAS) + pasMois * reste + extraNet * v(d.tauxPAS) / 100) : null;
     const nom = MOIS[d.mois - 1];
-    const detail = reste === 0
+    const detail = reste === 0 && !extraNet
       ? `Bulletin de décembre : cumul net imposable de l'année, ${fmtE(d.cumulNetImposable)}.`
-      : `Cumul net imposable à fin ${nom} ${fmtE(d.cumulNetImposable)} + ${reste} mois × ${fmtE(netMois)} (brut ${fmtE(brutMois)} × votre ratio ${ratio !== null ? (ratio * 100).toFixed(1).replace(".", ",") + " %" : "du mois"})${primes && reste ? ` + primes attendues ${fmtE(primes)}` : ""}.`;
-    return { montant, source: "bulletins", exact: reste === 0, detail, pas, dernier: d, ratio };
+      : `Cumul net imposable à fin ${nom} ${fmtE(d.cumulNetImposable)} + ${reste} mois × ${fmtE(netMois)} (brut ${fmtE(brutMois)} × votre ratio ${ratio !== null ? (ratio * 100).toFixed(1).replace(".", ",") + " %" : "du mois"})${primes && reste ? ` + primes attendues ${fmtE(primes)}` : ""}${texteHausse}.`;
+    return { montant, source: "bulletins", exact: reste === 0 && !extraNet, detail, pas, dernier: d, ratio, extraNet };
   }
   // Brut annuel, éventuellement modifié en cours d'année.
   const ratio = cfg.cadre === false ? RATIOS.non_cadre : RATIOS.cadre;

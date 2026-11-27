@@ -29,7 +29,7 @@ Priorité : net imposable saisi > dernier bulletin > brut.
 1. **Net imposable annuel** : exact.
 2. **Brut annuel** : net imposable estimé avec un ratio standard (78 % cadre, 80 % non-cadre), affiché « Estimation ».
 3. **Brut modifié en cours d'année** : nouveau brut à partir d'un mois donné, prorata, rappel éventuel.
-4. **Bulletin PDF** (texte, pas scan), lu localement : cumuls brut et net imposable, prélèvement à la source. Projection : cumul à fin de mois + mois restants × brut du mois × ratio personnel (cumul net imposable / cumul brut). Le bulletin le plus récent sert de base ; celui de décembre rend le salaire exact. Un écran de vérification indique pour chaque montant « Lu », « À vérifier » (déduit) ou « Non trouvé », et tout se corrige à la main. Seuls les montants validés sont gardés, pas le fichier.
+4. **Bulletin PDF** (texte, pas scan), lu localement : cumuls brut et net imposable, prélèvement à la source. Projection : cumul à fin de mois + mois restants × brut du mois × ratio personnel (cumul net imposable / cumul brut). Le bulletin le plus récent sert de base ; celui de décembre rend le salaire exact. « Mon salaire change » ajoute une augmentation pas encore visible sur le dernier bulletin (nouveau et ancien brut annuel, date d'effet, bulletin du premier versement) : mois restants plus rappel éventuel, au ratio standard ; elle n'est plus comptée dès qu'un bulletin postérieur au premier versement est importé. Un écran de vérification indique pour chaque montant « Lu », « À vérifier » (déduit) ou « Non trouvé », et tout se corrige à la main. Seuls les montants validés sont gardés, pas le fichier.
 
 Formats reconnus (tests sur textes fictifs) : cumuls en bas de page sur deux colonnes, colonnes « Mois / Cumul annuel », tableau « Période / Année », valeurs sous les libellés, libellés « Net imposable », « Net fiscal », « Montant net imposable », « Cumul imposable », « Brut fiscal », « Brut cumulé »…
 
@@ -47,7 +47,7 @@ python tests/openfisca_ref.py tests/cases.json tests/reference.json   # nécessi
 node tests/compare.mjs
 ```
 
-État au 27 novembre 2026 : 22 tests unitaires réussis (dont 10 sur les bulletins) ; 307 cas sur 307 concordants avec OpenFisca (dont 28 à 1 € près, dus aux arrondis d'OpenFisca qui ne suit pas l'arrondi à l'euro le plus proche de la DGFiP).
+État au 27 novembre 2026 : 23 tests unitaires réussis (dont 11 sur les bulletins) ; 307 cas sur 307 concordants avec OpenFisca (dont 28 à 1 € près, dus aux arrondis d'OpenFisca qui ne suit pas l'arrondi à l'euro le plus proche de la DGFiP).
 
 ## Mettre à jour les règles (une à deux fois par an)
 

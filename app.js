@@ -274,11 +274,27 @@ function blocSalaire(i) {
       : `<div class="empty" style="padding:12px 0">Ajoutez votre dernier bulletin : Silo lit les cumuls et projette l'année jusqu'en décembre.</div>`)
       + `<label class="btn" style="cursor:pointer;margin:8px 0">📄 Ajouter un bulletin (PDF)<input type="file" accept="application/pdf,.pdf" data-act="bulletin" data-i="${i}" hidden></label>`
       + `<label class="btn sec" style="cursor:pointer;margin:0 0 8px" data-act="bulmanuel" data-i="${i}">Saisir les cumuls à la main</label>`
+      + (bs.length ? blocHausse(i, c, bs[0]) : "")
       + (bs.length && bs[0].mois < 12 ? champ(`s${i}.primes`, "Prime ou 13e mois attendu d'ici décembre", c.primes, "montant brut, s'il n'est pas déjà versé chaque mois") : "")
       + `<div class="hi" style="font-size:12px;padding:4px 0 10px">Le PDF est lu sur votre appareil, rien n'est envoyé. Seuls les montants validés sont gardés, pas le fichier.</div>`
       + inutilise("bulletins");
   }
   return tete + seg + corps;
+}
+
+// Augmentation (ou baisse) pas encore visible sur le dernier bulletin, avec rappel éventuel.
+function blocHausse(i, c, dern) {
+  const h = c.hausse;
+  if (!h) return `<div class="field"><label>Votre salaire change ?<small>augmentation, même rétroactive</small></label><button class="btn sec" style="padding:8px 12px;font-size:13.5px;width:auto;flex:none;white-space:nowrap" data-act="addhausse" data-i="${i}">+ Mon salaire change</button></div>`;
+  const r = salaireImposable(c, S.annee);
+  return `<div style="background:var(--sal-l);border-radius:14px;padding:2px 12px;margin:8px 0">
+    <div class="row" style="justify-content:space-between;padding-top:10px"><b style="font-size:14.5px">Mon salaire change</b><button data-act="delhausse" data-i="${i}" aria-label="Supprimer" style="color:var(--mute);font-size:20px;padding:0 4px">×</button></div>
+    ${champ(`s${i}.hn`, "Nouveau brut annuel", h.nouveau, "13e mois compris, hors heures sup.")}
+    ${champ(`s${i}.ha`, "Ancien brut annuel", h.ancien, `pré-rempli : brut de ${MOIS_FR[dern.mois - 1]} × 12`)}
+    <div class="field"><label>Date d'effet<small>rétroactive si avant le bulletin suivant</small></label><select data-hmois="${i}.mois">${optMois(h.mois)}</select></div>
+    <div class="field"><label>Payée pour la première fois sur le bulletin de<small>le rappel des mois passés est compté avec</small></label><select data-hmois="${i}.versement">${optMois(h.versement)}</select></div>
+    ${h.nouveau ? `<div class="hi" style="font-size:12.5px;padding:0 0 10px">${r.extraNet ? `Effet : ${fmt(r.extraNet)} de net imposable en plus sur ${S.annee}.` : "Déjà visible sur votre dernier bulletin : rien n'est ajouté."}</div>` : ""}
+  </div>`;
 }
 
 // Écran de vérification d'un bulletin avant enregistrement.
@@ -592,6 +608,8 @@ document.addEventListener("click", async (e) => {
       case "clearnet": c.net = null; sauver(); break;
       case "addper": { const m = Math.min(12, Math.max(2, new Date().getMonth() + 1)); c.periodes = [...(c.periodes || []), { mois: m, brut: num(c.brut) }]; sauver(); break; }
       case "delper": c.periodes.splice(+D.k, 1); sauver(); break;
+      case "addhausse": { const bs = (c.bulletins || []).filter((b) => b.annee === S.annee).sort((a, b) => b.mois - a.mois); const m = Math.min(12, (bs[0]?.mois || 0) + 1); c.hausse = { ancien: bs[0]?.brutMois ? Math.round(bs[0].brutMois * 12) : null, nouveau: null, mois: m, versement: m }; sauver(); break; }
+      case "delhausse": c.hausse = null; sauver(); break;
       case "delbul": c.bulletins = c.bulletins.filter((b) => b.id !== D.k); sauver(); break;
       case "bulmanuel": ouvrirVerif(i, null, { periode: { mois: null, annee: S.annee }, champs: {}, fiabilite: {}, statut: null, alertes: [] }); return;
       case "verifclose": ui.verif = null; break;
@@ -636,6 +654,7 @@ document.addEventListener("change", async (e) => {
   if (t.dataset.date !== undefined && ui.sheet) { ui.sheet.date = t.value; render(); }
   if (t.dataset.a === "import" && t.files[0]) await importer(t.files[0]);
   if (t.dataset.act === "bulletin" && t.files[0]) { const f = t.files[0]; t.value = ""; await importerBulletin(f, +t.dataset.i); }
+  if (t.dataset.hmois) { const [i, k] = t.dataset.hmois.split("."); const h = Y().sal[+i].hausse; h[k] = +t.value; if (k === "mois" && h.versement < h.mois) h.versement = h.mois; sauver(); render(); }
   if (t.dataset.salmois) { const [i, k] = t.dataset.salmois.split(".").map(Number); Y().sal[i].periodes[k].mois = +t.value; sauver(); render(); }
   if (t.dataset.vf && ui.verif) { const k = t.dataset.vf; ui.verif.champs[k] = t.value.trim() === "" ? null : num(t.value); ui.verif.fiabilite[k] = t.value.trim() === "" ? null : "saisi"; ui.verif.vu = true; render(); }
   if (t.dataset.vsel && ui.verif) { ui.verif.periode[t.dataset.vsel] = t.value ? +t.value : null; ui.verif.vu = true; render(); }
@@ -657,6 +676,8 @@ function majChamp(f, raw) {
   const v = raw.trim() === "" ? (f.endsWith("perPlafond") ? null : 0) : num(raw);
   let ms = f.match(/^s(\d)\.(net|brut|rappel|primes)$/);
   if (ms) { Y().sal[+ms[1]][ms[2]] = raw.trim() === "" && ms[2] !== "rappel" && ms[2] !== "primes" ? null : v; return; }
+  ms = f.match(/^s(\d)\.h([na])$/);
+  if (ms) { Y().sal[+ms[1]].hausse[ms[2] === "n" ? "nouveau" : "ancien"] = raw.trim() === "" ? null : v; return; }
   ms = f.match(/^s(\d)\.p(\d+)$/);
   if (ms) { Y().sal[+ms[1]].periodes[+ms[2]].brut = v; return; }
   const m = f.match(/^d(\d)\.(\w+)$/);
