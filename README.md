@@ -7,6 +7,8 @@ Application web installable (PWA), hors ligne, qui calcule l'impôt sur le reven
 | Fichier | Rôle |
 | --- | --- |
 | `engine/rules.js` | Référentiel des paramètres fiscaux, une entrée par année de revenus, chaque valeur avec sa source et son statut (définitif, projet, hypothèse) |
+| `engine/bulletin.js` | Lecture d'un bulletin de paie (texte du PDF) et projection du salaire net imposable annuel |
+| `vendor/pdfjs/` | pdf.js (Mozilla, licence Apache 2.0) embarqué pour lire les PDF sur l'appareil, sans réseau |
 | `engine/engine.js` | Moteur de calcul déterministe : `calculer(situation)` rend le résultat et la trace ligne par ligne |
 | `app.js`, `styles.css`, `index.html` | Interface (aucun calcul fiscal) |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installation sur l'écran d'accueil et fonctionnement hors ligne |
@@ -20,6 +22,17 @@ Salaires (abattement 10 % ou frais réels), pensions et retraites, micro-foncier
 
 Signalé comme hors périmètre, jamais estimé en silence : veuf avec enfants à charge, contribution sur les hauts revenus, micro-foncier au-delà de 15 000 €. Non traités : prélèvements sociaux, plus-values, revenus exceptionnels (système du quotient), invalidité et anciens combattants, revenus étrangers, IFI.
 
+## Salaire : quatre façons de le saisir
+
+Priorité : net imposable saisi > dernier bulletin > brut.
+
+1. **Net imposable annuel** : exact.
+2. **Brut annuel** : net imposable estimé avec un ratio standard (78 % cadre, 80 % non-cadre), affiché « Estimation ».
+3. **Brut modifié en cours d'année** : nouveau brut à partir d'un mois donné, prorata, rappel éventuel.
+4. **Bulletin PDF** (texte, pas scan), lu localement : cumuls brut et net imposable, prélèvement à la source. Projection : cumul à fin de mois + mois restants × brut du mois × ratio personnel (cumul net imposable / cumul brut). Le bulletin le plus récent sert de base ; celui de décembre rend le salaire exact. Un écran de vérification indique pour chaque montant « Lu », « À vérifier » (déduit) ou « Non trouvé », et tout se corrige à la main. Seuls les montants validés sont gardés, pas le fichier.
+
+Formats reconnus (tests sur textes fictifs) : cumuls en bas de page sur deux colonnes, colonnes « Mois / Cumul annuel », tableau « Période / Année », valeurs sous les libellés, libellés « Net imposable », « Net fiscal », « Montant net imposable », « Cumul imposable », « Brut fiscal », « Brut cumulé »…
+
 ## Années
 
 - **Revenus 2025** : législation définitive (loi n° 2026-103 du 19 février 2026, brochure pratique IR 2026). Statut « Exact ».
@@ -28,13 +41,13 @@ Signalé comme hors périmètre, jamais estimé en silence : veuf avec enfants �
 ## Tests
 
 ```
-node --test tests/unit.test.mjs
+node --test tests/unit.test.mjs tests/bulletin.test.mjs
 node tests/gen_cases.mjs
 python tests/openfisca_ref.py tests/cases.json tests/reference.json   # nécessite pip install openfisca-france
 node tests/compare.mjs
 ```
 
-État au 27 novembre 2026 : 12 tests unitaires réussis ; 307 cas sur 307 concordants avec OpenFisca (dont 28 à 1 € près, dus aux arrondis d'OpenFisca qui ne suit pas l'arrondi à l'euro le plus proche de la DGFiP).
+État au 27 novembre 2026 : 22 tests unitaires réussis (dont 10 sur les bulletins) ; 307 cas sur 307 concordants avec OpenFisca (dont 28 à 1 € près, dus aux arrondis d'OpenFisca qui ne suit pas l'arrondi à l'euro le plus proche de la DGFiP).
 
 ## Mettre à jour les règles (une à deux fois par an)
 
