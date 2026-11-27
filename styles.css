@@ -140,3 +140,5 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;heigh
 .chips button{padding:10px 14px;border-radius:14px;background:var(--card);border:1px solid var(--line);font-size:14px}
 .chips button.on{background:var(--c,var(--sal));color:#fff;border-color:transparent;font-weight:600}
 .toast{position:fixed;left:50%;bottom:calc(170px + var(--safe-b));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:11px 16px;border-radius:14px;font-size:14px;z-index:20;animation:fade .2s}
+.b-estimation{background:var(--sal-l);color:var(--sal)}
+.lien{color:var(--sal);font-weight:600;text-decoration:underline;font-size:inherit;padding:0}

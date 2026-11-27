@@ -2,7 +2,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 const lire = (f) => readFileSync(new URL("../" + f, import.meta.url), "utf8");
 const module = (f) => lire(f).replace(/^import .*$/gm, "").replace(/^export (const|function|async function)/gm, "$1");
-const js = ["engine/rules.js", "engine/engine.js", "app.js"].map(module).join("\n;\n").replace(/if \("serviceWorker" in navigator.*$/m, "");
+const js = ["engine/rules.js", "engine/engine.js", "engine/bulletin.js", "app.js"].map(module).join("\n;\n").replace(/if \("serviceWorker" in navigator.*$/m, "");
 const html = `<meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Silo</title>

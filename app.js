@@ -1,6 +1,7 @@
 // Silo : interface. Aucun calcul fiscal ici : tout passe par engine/engine.js.
 import { calculer, situationVide, estCouple, fmt, effet, tauxMarginalEffectif } from "./engine/engine.js";
 import { RULES, ANNEES } from "./engine/rules.js";
+import { analyserBulletin, composerLignes, salaireImposable, MOIS, RATIOS } from "./engine/bulletin.js";
 
 const KEY = "silo.v1";
 const $ = (s) => document.querySelector(s);
@@ -25,9 +26,11 @@ const TYPES = {
 };
 
 // ---------- État ----------
+// Saisie du salaire d'un déclarant : net imposable, brut (avec changements en cours d'année) ou bulletins.
+const salVide = (net = null) => ({ net, brut: null, cadre: true, periodes: [], rappel: 0, primes: 0, bulletins: [] });
 function etatInitial() {
   const annees = {};
-  for (const a of ANNEES) annees[a] = { base: situationVide(a), events: [] };
+  for (const a of ANNEES) annees[a] = { base: situationVide(a), events: [], sal: [salVide(), salVide()] };
   return {
     version: 1, onboarded: false, annee: 2026, tab: "accueil",
     profil: { revenus: { salaires: true, pensions: false, foncier: false, financier: false }, depenses: { per: false, dons: false, emploi: false, garde: false, pensions: false } },
@@ -52,6 +55,8 @@ function charger() {
       const s = JSON.parse(raw);
       const init = etatInitial();
       for (const a of ANNEES) if (!s.annees[a]) s.annees[a] = init.annees[a];
+      // Version précédente : le salaire saisi devient le net imposable annuel.
+      for (const a of ANNEES) { const y = s.annees[a]; if (!y.sal) y.sal = y.base.declarants.map((d) => salVide(num(d.salaires) > 0 ? num(d.salaires) : null)); }
       return s;
     }
   } catch (e) { /* stockage indisponible */ }
@@ -63,8 +68,19 @@ function toast(t) { ui.toast = t; render(); setTimeout(() => { ui.toast = null; 
 const Y = () => S.annees[S.annee];
 
 // Situation complète = base saisie + événements du journal.
+// Salaire imposable de chaque déclarant, selon son mode de saisie (priorité : net saisi > dernier bulletin > brut).
+function salaires(yd = Y()) {
+  const couple = estCouple(yd.base.foyer);
+  return (yd.sal || []).map((c, i) => ({ ...salaireImposable(c, yd.base.annee), actif: i === 0 || couple }));
+}
 function situation(yd = Y(), sansEvent = null) {
   const s = clone(yd.base);
+  if (yd.sal) {
+    const sal = salaires(yd);
+    sal.forEach((r, i) => (s.declarants[i].salaires = r.montant));
+    const pas = sal.filter((r) => r.actif && r.pas !== null && r.pas !== undefined);
+    if (pas.length) s.prelevements.pasPreleve = pas.reduce((a, r) => a + r.pas, 0);
+  }
   for (const ev of yd.events) {
     if (ev.id === sansEvent) continue;
     const m = num(ev.montant);
@@ -94,7 +110,9 @@ const ICONS = {
   objectifs: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r="1"/>',
 };
 const TABS = [["accueil", "Accueil"], ["annee", "Mon année"], ["calcul", "Calcul"], ["sim", "Et si…"], ["objectifs", "Objectifs"]];
-const STATUT = { exact: "Exact", projection: "Projection", hors_perimetre: "Hors périmètre", incomplet: "Incomplet" };
+const STATUT = { exact: "Exact", projection: "Projection", hors_perimetre: "Hors périmètre", incomplet: "Incomplet", estimation: "Estimation" };
+// Statut affiché : un calcul exact devient une estimation si un salaire est projeté ou estimé.
+const statutAffiche = (r, yd = Y()) => (r.statut === "exact" && salaires(yd).some((x) => x.actif && x.montant > 0 && !x.exact) ? "estimation" : r.statut);
 const badge = (st, extra = "") => `<span class="badge b-${st} ${extra}">${STATUT[st]}</span>`;
 
 function render() {
@@ -107,6 +125,7 @@ function render() {
     ${S.tab === "accueil" || S.tab === "annee" ? `<button class="fab" data-a="add" aria-label="Ajouter un événement">+</button>` : ""}
     <nav class="tab"><div class="in">${TABS.map(([k, l]) => `<button class="${S.tab === k ? "on" : ""}" data-tab="${k}"><svg viewBox="0 0 24 24">${ICONS[k]}</svg>${l}</button>`).join("")}</div></nav>
     ${ui.sheet ? vueSheet() : ""}
+    ${ui.verif ? vueVerif() : ""}
     ${ui.ask ? vueAsk() : ""}
     ${ui.toast ? `<div class="toast">${esc(ui.toast)}</div>` : ""}`;
   if (active && document.getElementById(active)) document.getElementById(active).focus();
@@ -132,13 +151,14 @@ function vueAccueil(r) {
   tips.push(`<button class="tip" style="background:var(--fam-l)" data-tab="calcul"><span class="k" style="color:var(--ok)">Impôt total</span><b>${fmt(Math.max(0, r.impotNet))}</b>taux moyen ${pct(r.tauxMoyen)}</button>`);
   return `${enTete(`Votre impôt ${S.annee}`, `Bonjour 👋 · ${R.libelle}`)}
   <div class="hero ${rembourse ? "refund" : ""}">
-    <div class="hd"><span class="l">En ${sept}, ${rembourse ? "vous serez remboursé de" : "il vous restera à payer"}</span>${badge(r.statut)}</div>
+    <div class="hd"><span class="l">En ${sept}, ${rembourse ? "vous serez remboursé de" : "il vous restera à payer"}</span>${badge(statutAffiche(r))}</div>
     <div class="n">${fmt(Math.abs(r.solde))}</div>
     <div class="s">${r.impotNet <= 0 ? "Aucun impôt dû sur cette année" : `Vous avez déjà payé ${pct(pas, 0)} de votre impôt`}</div>
     <div class="bar"><i style="width:${Math.round(pas * 100)}%"></i></div>
     <div class="leg"><span>Prélevé ${fmt(num(s.prelevements.pasPreleve) + num(s.prelevements.acomptes))}</span><span>Impôt ${fmt(Math.max(0, r.impotNet))}</span></div>
   </div>
   ${r.horsPerimetre.map((h) => `<div class="alert bad">${esc(h)}</div>`).join("")}
+  ${noteSalaires()}
   ${r.statut === "projection" ? `<div class="note">Projection : ${esc(R.sources.join(" · "))}. Le montant deviendra exact quand la loi sera votée.</div>` : ""}
   <div class="tips">${tips.join("")}</div>
   <div class="card" style="padding:10px 16px">
@@ -146,6 +166,17 @@ function vueAccueil(r) {
     ${evs.length ? evs.map((ev) => ligneEvent(ev)).join("") : `<div class="empty">Touchez <b>+</b> pour ajouter un don, un versement PER, un prélèvement…</div>`}
   </div>`;
 }
+
+function noteSalaires() {
+  const b = Y().base;
+  return salaires().filter((x) => x.actif && x.montant > 0 && !x.exact).map((x, i) => {
+    const qui = estCouple(b.foyer) ? ` de ${esc(b.declarants[i].prenom)}` : "";
+    const quoi = x.source === "bulletins" ? `projeté d'après votre bulletin ${deMois(x.dernier.mois)}` : "estimé à partir du brut";
+    return `<button class="note" data-tab="annee" style="text-align:left;width:100%">📄 Salaire${qui} ${quoi} : <b>${fmt(x.montant)}</b> net imposable. ${x.source === "bulletins" ? "Ajoutez un bulletin plus récent pour affiner, celui de décembre rend le calcul exact." : "Ajoutez un bulletin de salaire pour un calcul plus précis."}</button>`;
+  }).join("");
+}
+const deMois = (m) => (/^[ao]/.test(MOIS_FR[m - 1]) ? "d'" : "de ") + MOIS_FR[m - 1];
+const MOIS_FR = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
 
 function ligneEvent(ev, suppr = false) {
   const T = TYPES[ev.type];
@@ -178,7 +209,7 @@ function vueAnnee() {
   for (const i of decl) {
     const d = b.declarants[i];
     h += `<div class="sect"><h2>Revenus · ${esc(d.prenom)}</h2><div class="card" style="padding:4px 16px">
-      ${P.revenus.salaires ? champ(`d${i}.salaires`, "Salaires nets imposables de l'année", d.salaires, "montant annuel prévu, voir « net imposable » sur vos bulletins") : ""}
+      ${P.revenus.salaires ? blocSalaire(i) : ""}
       ${P.revenus.salaires ? interrupteur(`d${i}.fr`, "Frais réels", d.fraisReels !== null && d.fraisReels !== undefined, "au lieu de l'abattement de 10 %") : ""}
       ${P.revenus.salaires && d.fraisReels !== null && d.fraisReels !== undefined ? champ(`d${i}.fraisReels`, "Montant des frais réels", d.fraisReels) : ""}
       ${P.revenus.pensions ? champ(`d${i}.pensions`, "Pensions et retraites", d.pensions) : ""}
@@ -192,7 +223,9 @@ function vueAnnee() {
     </div></div>`;
   }
   h += `<div class="sect"><h2>Prélèvement à la source</h2><div class="card" style="padding:4px 16px">
-    ${champ("p.pasPreleve", "Déjà prélevé sur l'année", b.prelevements.pasPreleve, "cumul de vos bulletins, plus les événements « prélèvement » du journal")}
+    ${(() => { const pb = salaires().filter((x) => x.actif && x.pas !== null && x.pas !== undefined); return pb.length
+      ? `<div class="field"><label>Prélevé sur l'année<small>projeté jusqu'en décembre d'après vos bulletins (cumul + mois restants), plus les événements « prélèvement » du journal</small></label><b style="font-size:15.5px">${fmt(pb.reduce((a, x) => a + x.pas, 0))}</b></div>`
+      : champ("p.pasPreleve", "Déjà prélevé sur l'année", b.prelevements.pasPreleve, "cumul de vos bulletins, plus les événements « prélèvement » du journal"); })()}
     ${champ("p.acomptes", "Acomptes payés", b.prelevements.acomptes, "revenus fonciers, indépendants")}
     ${champ("p.avanceRecue", "Avance reçue en janvier", b.prelevements.avanceRecue, "60 % des crédits de l'année précédente")}
   </div></div>
@@ -212,6 +245,130 @@ function vueAnnee() {
     <button class="btn danger" data-a="reset">Effacer toutes mes données</button>
   </div></div>`;
   return h;
+}
+
+// ----- Salaire : trois façons de le saisir, plus les bulletins -----
+const SOURCES = { net: "le net imposable saisi", bulletins: "le dernier bulletin", brut: "le brut annuel", periodes: "le brut annuel" };
+const optMois = (sel, de = 1) => MOIS_FR.map((m, k) => k + 1 >= de ? `<option value="${k + 1}" ${sel === k + 1 ? "selected" : ""}>${m}</option>` : "").join("");
+function blocSalaire(i) {
+  const c = Y().sal[i];
+  const r = salaireImposable(c, S.annee);
+  const src = r.source === "periodes" ? "brut" : r.source;
+  const vue = (ui.salVue || {})[i] || (r.montant > 0 ? src : "net");
+  const seg = `<div class="seg" style="margin:10px 0 4px">${[["net", "Net imposable"], ["brut", "Brut"], ["bulletins", "Bulletins"]].map(([k, l]) => `<button class="${vue === k ? "on" : ""}" data-act="salvue" data-i="${i}" data-k="${k}">${l}${src === k && r.montant > 0 ? " ✓" : ""}</button>`).join("")}</div>`;
+  const tete = `<div class="field"><label>Salaire net imposable retenu<small>${r.montant > 0 ? esc(r.detail) : "Choisissez une façon de le renseigner ci-dessous"}</small></label><div style="text-align:right"><b style="font-size:17px">${fmt(r.montant)}</b><div style="margin-top:4px">${r.montant > 0 ? badge(r.exact ? "exact" : "estimation") : ""}</div></div></div>`;
+  let corps = "";
+  const inutilise = (k) => r.montant > 0 && src !== k ? `<div class="note" style="margin:6px 0">Non utilisé pour le calcul : ${SOURCES[src]} est prioritaire.${src === "net" ? ` <button class="lien" data-act="clearnet" data-i="${i}">Effacer le net saisi</button>` : ""}</div>` : "";
+  if (vue === "net") {
+    corps = champ(`s${i}.net`, "Net imposable annuel", c.net, "le cumul « net imposable » de votre bulletin de décembre, ou l'attestation fiscale de l'employeur") + inutilise("net");
+  } else if (vue === "brut") {
+    corps = champ(`s${i}.brut`, "Brut annuel", c.brut, "au 1er janvier, primes comprises")
+      + interrupteur(`s${i}.cadre`, "Statut cadre", c.cadre !== false, `ratio net imposable / brut standard : ${RATIOS.cadre * 100} % cadre, ${RATIOS.non_cadre * 100} % non-cadre`)
+      + (c.periodes || []).map((p, k) => `<div class="field"><label>Nouveau brut annuel à partir de<small><select data-salmois="${i}.${k}" style="margin-top:6px">${optMois(p.mois, 2)}</select></small></label><input type="text" inputmode="decimal" id="s${i}.p${k}" data-f="s${i}.p${k}" value="${p.brut ? esc(e0(num(p.brut))) : ""}" placeholder="0"><button data-act="delper" data-i="${i}" data-k="${k}" aria-label="Supprimer" style="color:var(--mute);font-size:20px;padding:0 2px">×</button></div>`).join("")
+      + `<div class="field"><label>Votre salaire a changé en cours d'année ?</label><button class="btn sec" style="padding:8px 12px;font-size:13.5px;width:auto;flex:none;white-space:nowrap" data-act="addper" data-i="${i}">+ Changement</button></div>`
+      + ((c.periodes || []).length ? champ(`s${i}.rappel`, "Rappel de salaire (brut)", c.rappel, "versé cette année au titre des mois passés") : "")
+      + inutilise("brut");
+  } else {
+    const bs = (c.bulletins || []).filter((b) => b.annee === S.annee).sort((a, b) => b.mois - a.mois);
+    corps = (bs.length ? bs.map((b, k) => `<div class="ev"><div class="ic" style="background:${k ? "#B9C0CE" : "var(--sal)"}">${b.mois}</div><div class="t">Bulletin ${deMois(b.mois)} ${b.annee}${k ? "" : " · utilisé"}<small>Net imposable cumulé ${fmt(b.cumulNetImposable)} · brut ${fmt(b.cumulBrut || 0)}</small></div><button data-act="delbul" data-i="${i}" data-k="${b.id}" aria-label="Supprimer" style="color:var(--mute);font-size:20px;padding:0 4px">×</button></div>`).join("")
+      : `<div class="empty" style="padding:12px 0">Ajoutez votre dernier bulletin : Silo lit les cumuls et projette l'année jusqu'en décembre.</div>`)
+      + `<label class="btn" style="cursor:pointer;margin:8px 0">📄 Ajouter un bulletin (PDF)<input type="file" accept="application/pdf,.pdf" data-act="bulletin" data-i="${i}" hidden></label>`
+      + `<label class="btn sec" style="cursor:pointer;margin:0 0 8px" data-act="bulmanuel" data-i="${i}">Saisir les cumuls à la main</label>`
+      + (bs.length && bs[0].mois < 12 ? champ(`s${i}.primes`, "Prime ou 13e mois attendu d'ici décembre", c.primes, "montant brut, s'il n'est pas déjà versé chaque mois") : "")
+      + `<div class="hi" style="font-size:12px;padding:4px 0 10px">Le PDF est lu sur votre appareil, rien n'est envoyé. Seuls les montants validés sont gardés, pas le fichier.</div>`
+      + inutilise("bulletins");
+  }
+  return tete + seg + corps;
+}
+
+// Écran de vérification d'un bulletin avant enregistrement.
+const CHAMPS_BUL = [
+  ["cumulNetImposable", "Net imposable cumulé", "depuis janvier, indispensable"],
+  ["cumulBrut", "Brut cumulé", "depuis janvier"],
+  ["brutMois", "Brut du mois", "hors prime exceptionnelle : sert à projeter les mois restants"],
+  ["netImposableMois", "Net imposable du mois", ""],
+  ["pasMois", "Impôt prélevé ce mois", "prélèvement à la source"],
+  ["cumulPAS", "Impôt prélevé depuis janvier", "si absent, gardez la saisie manuelle"],
+  ["cumulHSExo", "Heures sup. exonérées cumulées", "pour information, case 1GH"],
+];
+const FIAB = { lu: ["exact", "Lu"], saisi: ["exact", "Corrigé"], deduit: ["projection", "À vérifier"] };
+function vueVerif() {
+  const v = ui.verif, ch = v.champs;
+  const anneeOk = ANNEES.includes(v.periode.annee);
+  const test = anneeOk && v.periode.mois ? salaireImposable({ bulletins: [{ ...ch, ...v.periode }], primes: 0 }, v.periode.annee) : null;
+  const ok = test && ch.cumulNetImposable > 0;
+  const lignes = CHAMPS_BUL.map(([k, l, sub]) => {
+    const f = FIAB[v.fiabilite[k]] || ["hors_perimetre", "Non trouvé"];
+    return `<div class="field"><label>${l}<small><span class="badge b-${f[0]}" style="margin-right:6px">${f[1]}</span>${sub}</small></label><input type="text" inputmode="decimal" id="v.${k}" data-vf="${k}" value="${ch[k] !== undefined && ch[k] !== null ? esc(e0(ch[k])) : ""}" placeholder="—"></div>`;
+  }).join("");
+  return `<div class="sheet-bg ${v.vu ? "" : "anim"}"><div class="sheet" role="dialog" aria-label="Vérifier le bulletin">
+    <div class="grab"></div>
+    <div class="row" style="justify-content:space-between"><h1 style="font-size:24px">Vérifiez</h1><button class="hi" data-act="verifclose" style="font-size:15px">Annuler</button></div>
+    <div class="hi" style="margin-top:-6px">${v.fichier ? `${esc(v.fichier)} · lu sur votre appareil` : "Saisie manuelle des cumuls du bulletin"}</div>
+    ${v.alertes.map((a) => `<div class="alert">${esc(a)}</div>`).join("")}
+    <div class="card" style="padding:4px 16px">
+      <div class="field"><label>Mois du bulletin</label><div class="row" style="gap:6px"><select data-vsel="mois">${v.periode.mois ? "" : `<option value="">—</option>`}${optMois(v.periode.mois)}</select><select data-vsel="annee">${[...new Set([...ANNEES, v.periode.annee].filter(Boolean))].map((a) => `<option ${a === v.periode.annee ? "selected" : ""}>${a}</option>`).join("")}</select></div></div>
+      ${anneeOk ? "" : `<div class="alert bad">Année ${esc(v.periode.annee ?? "inconnue")} non prise en charge : choisissez ${ANNEES.join(" ou ")}.</div>`}
+      ${lignes}
+    </div>
+    ${ok ? `<div class="card" style="background:var(--sal-l)"><div class="hi">Net imposable ${v.periode.annee} ${test.exact ? "de l'année" : "projeté à fin décembre"}</div><div style="font-size:30px;font-weight:700;letter-spacing:-.6px">${fmt(test.montant)}</div><div class="hi" style="font-size:12.5px;margin-top:4px">${esc(test.detail)}</div></div>` : ""}
+    <div class="note">Comparez avec votre bulletin : chaque bulletin est différent. Corrigez une valeur en la touchant. Les cases « À vérifier » ont été déduites, pas lues directement.</div>
+    <button class="btn" data-act="verifok" ${ok ? "" : "disabled style='opacity:.4'"}>Valider ce bulletin</button>
+  </div></div>`;
+}
+
+// Lecture locale du PDF avec pdf.js (copie embarquée, aucun réseau).
+async function lirePdf(file) {
+  const pdfjs = await import("./vendor/pdfjs/pdf.min.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdfjs/pdf.worker.min.mjs", import.meta.url).href;
+  const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false, disableFontFace: true, stopAtErrors: false });
+  task.onPassword = (repondre, raison) => {
+    demander(raison === 2 ? "Mot de passe incorrect" : "Bulletin protégé", "Ce PDF est protégé par un mot de passe (souvent fourni par votre employeur ou votre coffre-fort numérique). Il reste sur votre appareil.", { saisie: true, bouton: "Ouvrir" })
+      .then((m) => (m ? repondre(m) : task.destroy()));
+  };
+  const doc = await task.promise;
+  const lignes = [];
+  for (let p = 1; p <= Math.min(doc.numPages, 6); p++) {
+    const tc = await (await doc.getPage(p)).getTextContent();
+    lignes.push(...composerLignes(tc.items.filter((x) => "str" in x).map((x) => ({ str: x.str, x: x.transform[4], y: x.transform[5], w: x.width, h: Math.abs(x.transform[3]) || x.height }))));
+  }
+  doc.destroy();
+  return lignes;
+}
+async function importerBulletin(file, i) {
+  toast("Lecture du bulletin…");
+  let lignes;
+  try { lignes = await lirePdf(file); }
+  catch (e) {
+    if (e && e.name === "PasswordException") return;
+    toast(location.protocol === "https:" || location.hostname === "localhost" ? "PDF illisible : saisissez les cumuls à la main" : "Lecture des PDF disponible dans l'application installée");
+    return;
+  }
+  if (lignes.join("").replace(/\s/g, "").length < 40) {
+    ouvrirVerif(i, null, { periode: { mois: null, annee: S.annee }, champs: {}, fiabilite: {}, statut: null, alertes: ["Ce PDF ne contient pas de texte (bulletin scanné ou photo). Saisissez les cumuls à la main."] });
+    return;
+  }
+  ouvrirVerif(i, file.name, analyserBulletin(lignes));
+}
+function ouvrirVerif(i, fichier, res) {
+  ui.toast = null;
+  ui.verif = { i, fichier, periode: { mois: res.periode.mois, annee: res.periode.annee || S.annee }, champs: { ...res.champs }, fiabilite: { ...res.fiabilite }, statut: res.statut, alertes: res.alertes };
+  render();
+}
+function validerVerif() {
+  const v = ui.verif, a = v.periode.annee;
+  const c = S.annees[a].sal[v.i];
+  const ch = v.champs;
+  // Un seul bulletin par mois : le nouveau remplace l'ancien.
+  c.bulletins = (c.bulletins || []).filter((b) => !(b.annee === a && b.mois === v.periode.mois));
+  c.bulletins.push({ id: uid(), annee: a, mois: v.periode.mois, ...Object.fromEntries(CHAMPS_BUL.map(([k]) => [k, ch[k] ?? null])), ajoute: today() });
+  if (v.statut) c.cadre = v.statut === "cadre";
+  ui.verif = null;
+  ui.salVue = { ...(ui.salVue || {}), [v.i]: "bulletins" };
+  if (a !== S.annee) S.annee = a;
+  sauver();
+  const r = salaireImposable(c, a);
+  toast(r.source === "bulletins" ? `Bulletin ${deMois(v.periode.mois)} enregistré` : "Enregistré, mais le net saisi reste prioritaire");
 }
 
 // ----- Calcul -----
@@ -239,10 +396,11 @@ function vueCalcul(r) {
   return `${enTete("Le calcul", `${R.libelle} · ${r.parts.toLocaleString("fr-FR")} part${r.parts > 1 ? "s" : ""}`)}
   <div class="card">
     <div class="hi">Sur 100 € de revenus déclarés, vous payez</div>
-    <div class="row" style="justify-content:space-between"><div style="font-size:34px;font-weight:700;letter-spacing:-.8px">${pour100.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}&nbsp;€</div>${badge(r.statut)}</div>
+    <div class="row" style="justify-content:space-between"><div style="font-size:34px;font-weight:700;letter-spacing:-.8px">${pour100.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}&nbsp;€</div>${badge(statutAffiche(r))}</div>
     ${parts.length ? `<div class="stack">${parts.map((p) => `<i style="width:${(p.w / tot) * 100}%;background:${p.c}">${Math.round(p.t * 100)}&nbsp;%</i>`).join("")}</div>
     <div class="hi" style="font-size:11.5px;margin-top:6px">Votre revenu par part (${fmt(q)}) découpé par tranche du barème. Taux marginal : ${pct(r.tauxMarginal, 0)}.</div>` : ""}
   </div>
+  ${noteSalaires()}
   ${r.alertes.map((a) => `<div class="alert">${esc(a)}</div>`).join("")}
   <div class="card" style="padding:4px 16px">${lignes}</div>
   ${cases ? `<div class="sect"><h2>Prêt à déclarer</h2><div class="card"><div class="cases">${cases}</div><div class="hi" style="margin-top:10px">Montants à reporter dans votre déclaration en ligne. Vérifiez les cases préremplies par l'administration.</div></div></div>` : ""}
@@ -261,6 +419,8 @@ function casesDeclaration(s, r) {
     if (d.fraisReels !== null && d.fraisReels !== undefined && num(d.fraisReels)) out.push([`1${L[i]}K`, `Frais réels (${p})`, num(d.fraisReels)]);
     if (num(d.pensions)) out.push([`1${L[i]}S`, `Pensions, retraites (${p})`, num(d.pensions)]);
     if (num(d.per)) out.push([i ? "6NT" : "6NS", `Versements PER (${p})`, num(d.per)]);
+    const dern = salaires()[i]?.dernier;
+    if (dern && dern.mois === 12 && num(dern.cumulHSExo)) out.push([i ? "1HH" : "1GH", `Heures sup. exonérées (${p})`, Math.round(num(dern.cumulHSExo))]);
   }
   const a = s.autres;
   if (num(a.foncierMicroBrut)) out.push(["4BE", "Loyers bruts, micro-foncier", num(a.foncierMicroBrut)]);
@@ -420,10 +580,25 @@ function majTousLesAns(fn) { for (const a of ANNEES) fn(S.annees[a].base); }
 document.addEventListener("click", async (e) => {
   const askb = e.target.closest("[data-ask]");
   if (askb && ui.ask) { const a = ui.ask; const v = document.getElementById("askin")?.value; ui.ask = null; render(); a.resolve(askb.dataset.ask === "1" ? (a.saisie ? v || null : true) : null); return; }
-  const t = e.target.closest("[data-tab],[data-year],[data-a],[data-type],[data-open],[data-sim],[data-sw],[data-step],[data-prof],[data-del],[data-decl],[data-enf],[data-wsit]");
+  const t = e.target.closest("[data-tab],[data-year],[data-a],[data-type],[data-open],[data-sim],[data-sw],[data-step],[data-prof],[data-del],[data-decl],[data-enf],[data-wsit],[data-act]");
   if (!t) return;
   const D = t.dataset;
   if (D.a === "close" && e.target !== t) return; // clic à l'intérieur de la feuille
+  if (D.act) {
+    const i = +D.i, c = Y().sal[i];
+    switch (D.act) {
+      case "bulletin": return; // le choix du fichier est traité à « change »
+      case "salvue": ui.salVue = { ...(ui.salVue || {}), [i]: D.k }; break;
+      case "clearnet": c.net = null; sauver(); break;
+      case "addper": { const m = Math.min(12, Math.max(2, new Date().getMonth() + 1)); c.periodes = [...(c.periodes || []), { mois: m, brut: num(c.brut) }]; sauver(); break; }
+      case "delper": c.periodes.splice(+D.k, 1); sauver(); break;
+      case "delbul": c.bulletins = c.bulletins.filter((b) => b.id !== D.k); sauver(); break;
+      case "bulmanuel": ouvrirVerif(i, null, { periode: { mois: null, annee: S.annee }, champs: {}, fiabilite: {}, statut: null, alertes: [] }); return;
+      case "verifclose": ui.verif = null; break;
+      case "verifok": validerVerif(); return;
+    }
+    render(); return;
+  }
   if (D.tab) { S.tab = D.tab; ui.sheet = null; sauver(); render(); scrollTo(0, 0); return; }
   if (D.year) { S.annee = +D.year; sauver(); render(); return; }
   if (D.type) { ui.sheet.type = D.type; render(); return; }
@@ -439,6 +614,7 @@ document.addEventListener("click", async (e) => {
     const b = Y().base;
     if (D.sw === "foyer.parentIsole") majTousLesAns((x) => (x.foyer.parentIsole = !x.foyer.parentIsole));
     else if (D.sw === "a.optionBareme") b.autres.optionBareme = !b.autres.optionBareme;
+    else if (/^s\d\.cadre$/.test(D.sw)) { const c = Y().sal[+D.sw[1]]; c.cadre = c.cadre === false; }
     else if (/^d\d\.fr$/.test(D.sw)) { const d = b.declarants[+D.sw[1]]; d.fraisReels = d.fraisReels === null || d.fraisReels === undefined ? 0 : null; }
     sauver(); render(); return;
   }
@@ -459,6 +635,10 @@ document.addEventListener("change", async (e) => {
   if (t.dataset.sel) { majTousLesAns((b) => setPath(b, t.dataset.sel, t.value)); sauver(); render(); }
   if (t.dataset.date !== undefined && ui.sheet) { ui.sheet.date = t.value; render(); }
   if (t.dataset.a === "import" && t.files[0]) await importer(t.files[0]);
+  if (t.dataset.act === "bulletin" && t.files[0]) { const f = t.files[0]; t.value = ""; await importerBulletin(f, +t.dataset.i); }
+  if (t.dataset.salmois) { const [i, k] = t.dataset.salmois.split(".").map(Number); Y().sal[i].periodes[k].mois = +t.value; sauver(); render(); }
+  if (t.dataset.vf && ui.verif) { const k = t.dataset.vf; ui.verif.champs[k] = t.value.trim() === "" ? null : num(t.value); ui.verif.fiabilite[k] = t.value.trim() === "" ? null : "saisi"; ui.verif.vu = true; render(); }
+  if (t.dataset.vsel && ui.verif) { ui.verif.periode[t.dataset.vsel] = t.value ? +t.value : null; ui.verif.vu = true; render(); }
 });
 
 document.addEventListener("input", (e) => {
@@ -475,6 +655,10 @@ document.addEventListener("input", (e) => {
 function majChamp(f, raw) {
   const b = Y().base;
   const v = raw.trim() === "" ? (f.endsWith("perPlafond") ? null : 0) : num(raw);
+  let ms = f.match(/^s(\d)\.(net|brut|rappel|primes)$/);
+  if (ms) { Y().sal[+ms[1]][ms[2]] = raw.trim() === "" && ms[2] !== "rappel" && ms[2] !== "primes" ? null : v; return; }
+  ms = f.match(/^s(\d)\.p(\d+)$/);
+  if (ms) { Y().sal[+ms[1]].periodes[+ms[2]].brut = v; return; }
   const m = f.match(/^d(\d)\.(\w+)$/);
   if (m) { b.declarants[+m[1]][m[2]] = v; return; }
   const [g, k] = f.split(".");
