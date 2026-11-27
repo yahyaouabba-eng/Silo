@@ -9,6 +9,7 @@ Application web installable (PWA), hors ligne, qui calcule l'impôt sur le reven
 | `engine/rules.js` | Référentiel des paramètres fiscaux, une entrée par année de revenus, chaque valeur avec sa source et son statut (définitif, projet, hypothèse) |
 | `engine/bulletin.js` | Lecture d'un bulletin de paie (texte du PDF) et projection du salaire net imposable annuel |
 | `vendor/pdfjs/` | pdf.js (Mozilla, licence Apache 2.0) embarqué pour lire les PDF sur l'appareil, sans réseau |
+| `docs.js` | Justificatifs : stockage local (IndexedDB), ZIP et PDF récapitulatif générés sur l'appareil |
 | `engine/engine.js` | Moteur de calcul déterministe : `calculer(situation)` rend le résultat et la trace ligne par ligne |
 | `app.js`, `styles.css`, `index.html` | Interface (aucun calcul fiscal) |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installation sur l'écran d'accueil et fonctionnement hors ligne |
@@ -33,6 +34,13 @@ Priorité : net imposable saisi > dernier bulletin > brut.
 
 Formats reconnus (tests sur textes fictifs) : cumuls en bas de page sur deux colonnes, colonnes « Mois / Cumul annuel », tableau « Période / Année », valeurs sous les libellés, libellés « Net imposable », « Net fiscal », « Montant net imposable », « Cumul imposable », « Brut fiscal », « Brut cumulé »…
 
+## Justificatifs et dossier par e-mail
+
+- Chaque opération (don, pension, PER, emploi à domicile, garde) peut recevoir un bénéficiaire, un commentaire et un ou plusieurs justificatifs (PDF ou photo), stockés dans IndexedDB sur l'appareil. Touchez une opération du journal pour la modifier ou compléter ses justificatifs.
+- « Mon année › Justificatifs » : synthèse par catégorie avec la case de déclaration et les opérations sans justificatif.
+- « Préparer un dossier à envoyer » : choix des catégories, effet sur l'impôt facultatif, ZIP ou fichiers séparés. Silo produit un récapitulatif PDF et renomme chaque justificatif (`2026-03-12_Don_Croix-Rouge_150€.pdf`), puis ouvre le menu Partager (Mail…) avec objet et message préremplis. L'adresse saisie est copiée pour être collée dans « À » ; les adresses mémorisées restent sur l'appareil.
+- Sauvegarde complète : un fichier `.silo` chiffré (AES-GCM, mot de passe) qui contient l'état et tous les justificatifs, à enregistrer dans iCloud Drive. iOS peut effacer les données d'une app web inutilisée plusieurs semaines ; Silo demande un stockage persistant et rappelle de sauvegarder.
+
 ## Années
 
 - **Revenus 2025** : législation définitive (loi n° 2026-103 du 19 février 2026, brochure pratique IR 2026). Statut « Exact ».
@@ -41,13 +49,13 @@ Formats reconnus (tests sur textes fictifs) : cumuls en bas de page sur deux col
 ## Tests
 
 ```
-node --test tests/unit.test.mjs tests/bulletin.test.mjs
+node --test tests/unit.test.mjs tests/bulletin.test.mjs tests/docs.test.mjs
 node tests/gen_cases.mjs
 python tests/openfisca_ref.py tests/cases.json tests/reference.json   # nécessite pip install openfisca-france
 node tests/compare.mjs
 ```
 
-État au 27 novembre 2026 : 23 tests unitaires réussis (dont 11 sur les bulletins) ; 307 cas sur 307 concordants avec OpenFisca (dont 28 à 1 € près, dus aux arrondis d'OpenFisca qui ne suit pas l'arrondi à l'euro le plus proche de la DGFiP).
+État au 27 novembre 2026 : 26 tests unitaires réussis (dont 11 sur les bulletins et 3 sur les justificatifs) ; 307 cas sur 307 concordants avec OpenFisca (dont 28 à 1 € près, dus aux arrondis d'OpenFisca qui ne suit pas l'arrondi à l'euro le plus proche de la DGFiP).
 
 ## Mettre à jour les règles (une à deux fois par an)
 

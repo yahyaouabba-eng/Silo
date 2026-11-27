@@ -1,6 +1,7 @@
 // Silo : interface. Aucun calcul fiscal ici : tout passe par engine/engine.js.
 import { calculer, situationVide, estCouple, fmt, effet, tauxMarginalEffectif } from "./engine/engine.js";
 import { RULES, ANNEES } from "./engine/rules.js";
+import { docsPut, docsGet, docsDel, docsTous, docsVider, zip, dezip, pdfTexte, nomPropre, extension } from "./docs.js";
 import { analyserBulletin, composerLignes, salaireImposable, MOIS, RATIOS } from "./engine/bulletin.js";
 
 const KEY = "silo.v1";
@@ -48,11 +49,11 @@ function vueAsk() {
   return `<div class="sheet-bg"><div class="sheet" role="dialog" aria-label="${esc(a.titre)}"><h2>${esc(a.titre)}</h2><div class="hi" style="font-size:14px;line-height:1.5">${esc(a.texte)}</div>${a.saisie ? `<input id="askin" type="password" autocomplete="new-password" style="border:0;background:var(--card);border-radius:12px;padding:14px;font-size:16px">` : ""}<div class="res"><button class="btn sec" data-ask="0">Annuler</button><button class="btn ${a.danger ? "danger" : ""}" data-ask="1">${esc(a.bouton)}</button></div></div></div>`;
 }
 
-function charger() {
+function charger(importe = null) {
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const s = JSON.parse(raw);
+    const raw = importe ? null : localStorage.getItem(KEY);
+    if (raw || importe) {
+      const s = importe || JSON.parse(raw);
       const init = etatInitial();
       for (const a of ANNEES) if (!s.annees[a]) s.annees[a] = init.annees[a];
       // Version précédente : le salaire saisi devient le net imposable annuel.
@@ -82,7 +83,7 @@ function situation(yd = Y(), sansEvent = null) {
     if (pas.length) s.prelevements.pasPreleve = pas.reduce((a, r) => a + r.pas, 0);
   }
   for (const ev of yd.events) {
-    if (ev.id === sansEvent) continue;
+    if (sansEvent instanceof Set ? sansEvent.has(ev.id) : ev.id === sansEvent) continue;
     const m = num(ev.montant);
     switch (ev.type) {
       case "per": s.declarants[ev.decl || 0].per = num(s.declarants[ev.decl || 0].per) + m; break;
@@ -125,6 +126,8 @@ function render() {
     ${S.tab === "accueil" || S.tab === "annee" ? `<button class="fab" data-a="add" aria-label="Ajouter un événement">+</button>` : ""}
     <nav class="tab"><div class="in">${TABS.map(([k, l]) => `<button class="${S.tab === k ? "on" : ""}" data-tab="${k}"><svg viewBox="0 0 24 24">${ICONS[k]}</svg>${l}</button>`).join("")}</div></nav>
     ${ui.sheet ? vueSheet() : ""}
+    ${ui.evd ? vueDetail() : ""}
+    ${ui.dossier ? vueDossier() : ""}
     ${ui.verif ? vueVerif() : ""}
     ${ui.ask ? vueAsk() : ""}
     ${ui.toast ? `<div class="toast">${esc(ui.toast)}</div>` : ""}`;
@@ -185,7 +188,9 @@ function ligneEvent(ev, suppr = false) {
   const d = avec.impotNet - sans.impotNet;
   const eff = ev.type === "pas" ? `<span class="a m">prélevé</span>` : `<span class="a ${d < 0 ? "g" : "m"}">${d === 0 ? "sans effet" : fmt(d)}</span>`;
   const dt = ev.date ? new Date(ev.date + "T12:00").toLocaleDateString("fr-FR", { day: "numeric", month: "short" }) : "";
-  return `<div class="ev"><div class="ic" style="background:${T.c}">${T.ic}</div><div class="t">${esc(T.label)}${ev.decl ? ` · ${esc(Y().base.declarants[1].prenom)}` : ""}<small>${dt} · ${fmt(num(ev.montant))}</small></div>${eff}${suppr ? `<button data-del="${ev.id}" aria-label="Supprimer" style="color:var(--mute);font-size:20px;padding:0 4px">×</button>` : ""}</div>`;
+  const nd = (ev.docs || []).length;
+  const pj = ev.type === "pas" ? "" : nd ? ` · 📎 ${nd}` : ` · <span style="color:var(--warn)">sans justificatif</span>`;
+  return `<div class="ev" data-ev="${ev.id}" role="button"><div class="ic" style="background:${T.c}">${T.ic}</div><div class="t">${esc(T.label)}${ev.decl ? ` · ${esc(Y().base.declarants[1].prenom)}` : ""}<small>${dt} · ${fmt(num(ev.montant))}${ev.benef ? ` · ${esc(ev.benef)}` : ""}${pj}</small></div>${eff}${suppr ? `<button data-del="${ev.id}" aria-label="Supprimer" style="color:var(--mute);font-size:20px;padding:0 4px">×</button>` : ""}</div>`;
 }
 
 // ----- Mon année -----
@@ -232,6 +237,7 @@ function vueAnnee() {
   <div class="sect"><h2>Journal de l'année</h2><div class="card" style="padding:6px 16px">
     ${Y().events.length ? [...Y().events].sort((a, b) => (b.date || "").localeCompare(a.date || "")).map((ev) => ligneEvent(ev, true)).join("") : `<div class="empty">Aucun événement pour l'instant.</div>`}
   </div></div>
+  ${vueJustificatifs()}
   <div class="sect"><h2>Ce qui vous concerne</h2><div class="card">
     <div class="hi" style="margin-bottom:8px">Revenus</div>
     <div class="chips">${[["salaires", "Salaires"], ["pensions", "Retraites"], ["foncier", "Loyers"], ["financier", "Placements"]].map(([k, l]) => `<button class="${P.revenus[k] ? "on" : ""}" data-prof="revenus.${k}">${l}</button>`).join("")}</div>
@@ -240,7 +246,8 @@ function vueAnnee() {
   </div></div>
   <div class="sect"><h2>Sauvegarde</h2><div class="card" style="display:flex;flex-direction:column;gap:10px">
     <div class="hi">Vos données restent sur cet appareil. Exportez une sauvegarde chiffrée pour ne pas les perdre ou pour les ouvrir sur un autre appareil.</div>
-    <button class="btn" data-a="export">Exporter une sauvegarde chiffrée</button>
+    <div class="hi">La sauvegarde complète contient aussi vos justificatifs. Sur iPhone, choisissez « Enregistrer dans Fichiers » puis iCloud Drive. iOS peut effacer les données d'une app web restée inutilisée plusieurs semaines : sauvegardez après chaque ajout important.${S.derniereSauvegarde ? ` Dernière sauvegarde : ${dateFr(S.derniereSauvegarde)}.` : ""}</div>
+    <button class="btn" data-a="export">Sauvegarde complète chiffrée</button>
     <label class="btn sec" style="cursor:pointer">Importer une sauvegarde<input type="file" accept=".silo,application/octet-stream,application/json" data-a="import" hidden></label>
     <button class="btn danger" data-a="reset">Effacer toutes mes données</button>
   </div></div>`;
@@ -385,6 +392,190 @@ function validerVerif() {
   sauver();
   const r = salaireImposable(c, a);
   toast(r.source === "bulletins" ? `Bulletin ${deMois(v.periode.mois)} enregistré` : "Enregistré, mais le net saisi reste prioritaire");
+}
+
+// ----- Justificatifs -----
+// Case de la déclaration, nom court pour les fichiers et pièce à conserver, par type d'opération.
+const JUSTIF = {
+  per: { cas: (ev) => (ev.decl ? "6NT" : "6NS"), court: "PER", benef: "Organisme", piece: "l'attestation de versement de l'organisme (banque, assureur)" },
+  donGeneral: { cas: () => "7UF", court: "Don", benef: "Association", piece: "le reçu fiscal de l'association (Cerfa 11580)" },
+  donAide: { cas: () => "7UD", court: "Don-aide", benef: "Association", piece: "le reçu fiscal de l'organisme d'aide (Cerfa 11580)" },
+  emploi: { cas: () => "7DB", court: "Emploi-domicile", benef: "Salarié ou organisme", piece: "l'attestation fiscale annuelle (Urssaf, CESU ou organisme)" },
+  garde: { cas: () => "7GA", court: "Garde", benef: "Crèche ou assistante", piece: "l'attestation de la crèche ou de Pajemploi" },
+  pensionEnfant: { cas: () => "6EL", court: "Pension-enfant", benef: "Enfant", piece: "les preuves de versement (virements) et de besoin de l'enfant" },
+  pensionAutre: { cas: () => "6GU", court: "Pension", benef: "Parent ou bénéficiaire", piece: "les preuves de versement et de l'état de besoin du bénéficiaire" },
+  pas: { cas: () => "", court: "Prelevement", benef: "", piece: "" },
+};
+const tailleTxt = (o) => (o > 1048576 ? (o / 1048576).toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " Mo" : Math.max(1, Math.round(o / 1024)) + " ko");
+const dateFr = (d) => (d ? new Date(d + "T12:00").toLocaleDateString("fr-FR") : "");
+async function stockerDoc(f) {
+  const id = uid();
+  await docsPut({ id, nom: f.name || "photo.jpg", type: f.type || "application/octet-stream", taille: f.size, blob: f, ajoute: today() });
+  return { id, nom: f.name || "photo.jpg", type: f.type || "", taille: f.size };
+}
+// Opérations de l'année regroupées par type (hors prélèvement à la source).
+function categories(yd = Y()) {
+  const m = new Map();
+  for (const ev of [...yd.events].sort((a, b) => (a.date || "").localeCompare(b.date || ""))) {
+    if (ev.type === "pas") continue;
+    if (!m.has(ev.type)) m.set(ev.type, []);
+    m.get(ev.type).push(ev);
+  }
+  return m;
+}
+function vueJustificatifs() {
+  const cats = categories();
+  if (!cats.size) return `<div class="sect"><h2>Justificatifs</h2><div class="card"><div class="empty" style="padding:6px 0">Ajoutez un don, un versement PER, une pension… avec <b>+</b>, puis joignez le reçu ou l'attestation.</div></div></div>`;
+  let manquants = 0;
+  const lignes = [...cats].map(([type, evs]) => {
+    const T = TYPES[type], J = JUSTIF[type];
+    const sans = evs.filter((e) => !(e.docs || []).length).length;
+    manquants += sans;
+    const total = evs.reduce((a, e) => a + num(e.montant), 0);
+    const nbDocs = evs.reduce((a, e) => a + (e.docs || []).length, 0);
+    return `<div class="ev"><div class="ic" style="background:${T.c}">${T.ic}</div><div class="t">${esc(T.label)} · ${J.cas(evs[0])}<small>${evs.length} opération${evs.length > 1 ? "s" : ""} · ${fmt(total)} · ${nbDocs} justificatif${nbDocs > 1 ? "s" : ""}</small></div>${sans ? `<span class="badge b-projection">${sans} sans</span>` : `<span class="badge b-exact">Complet</span>`}</div>`;
+  }).join("");
+  const nbDocs = Y().events.reduce((a, e) => a + (e.docs || []).length, 0);
+  const vieux = nbDocs && (!S.derniereSauvegarde || (Date.now() - new Date(S.derniereSauvegarde)) / 864e5 > 30);
+  return `<div class="sect"><h2>Justificatifs</h2><div class="card" style="padding:6px 16px 14px">
+    ${lignes}
+    ${manquants ? `<div class="alert" style="margin:8px 0 0">${manquants} opération${manquants > 1 ? "s" : ""} sans justificatif : touchez-la dans le journal ci-dessus pour en joindre un.</div>` : ""}
+    ${vieux ? `<div class="alert bad" style="margin:8px 0 0">Vos justificatifs ne sont que sur cet appareil${S.derniereSauvegarde ? ` (dernière sauvegarde le ${dateFr(S.derniereSauvegarde)})` : ""}. Faites une sauvegarde complète vers iCloud Drive, en bas de page.</div>` : ""}
+    <button class="btn" style="margin-top:12px" data-act="dossier">✉️ Préparer un dossier à envoyer</button>
+  </div></div>`;
+}
+
+// Fiche d'une opération : modifier, joindre ou retirer des justificatifs.
+function vueDetail() {
+  const ev = Y().events.find((x) => x.id === ui.evd);
+  if (!ev) { ui.evd = null; return ""; }
+  const T = TYPES[ev.type], J = JUSTIF[ev.type];
+  const docs = ev.docs || [];
+  const txt = (k, l, v, ph) => `<div class="field"><label for="e.${k}">${l}</label><input class="txt" type="text" id="e.${k}" data-evf="${k}" value="${esc(v || "")}" placeholder="${ph}"></div>`;
+  const anim = !ui.evdVu; ui.evdVu = true;
+  return `<div class="sheet-bg ${anim ? "anim" : ""}" data-a="close"><div class="sheet" role="dialog" aria-label="Opération">
+    <div class="grab"></div>
+    <div class="row" style="justify-content:space-between"><div class="row" style="gap:10px"><div class="ic" style="background:${T.c}">${T.ic}</div><h1 style="font-size:22px">${esc(T.label)}</h1></div><button class="hi" data-a="close" style="font-size:15px">Fermer</button></div>
+    <div class="card" style="padding:4px 16px">
+      <div class="field"><label for="e.montant">Montant</label><input type="text" inputmode="decimal" id="e.montant" data-evf="montant" value="${esc(e0(num(ev.montant)))}"></div>
+      <div class="field"><label>Date</label><input type="date" data-evf="date" value="${ev.date || ""}" style="border:0;background:var(--soft);border-radius:10px;padding:8px;font-size:14px"></div>
+      ${J.benef ? txt("benef", J.benef, ev.benef, "facultatif") : ""}
+      ${txt("commentaire", "Commentaire", ev.commentaire, "facultatif")}
+      ${J.cas(ev) ? `<div class="field"><label>Case de la déclaration</label><b>${J.cas(ev)}</b></div>` : ""}
+    </div>
+    ${ev.type === "pas" ? "" : `<div class="card" style="padding:6px 16px 14px">
+      <h2 style="font-size:14px;margin:6px 0 2px">Justificatifs</h2>
+      ${docs.length ? docs.map((d) => `<div class="ev"><div class="ic" style="background:#B9C0CE">${/^image/.test(d.type) ? "▣" : "▤"}</div><div class="t">${esc(d.nom)}<small>${tailleTxt(d.taille || 0)}</small></div>${ui.evdUrls?.[d.id] ? `<a class="lien" href="${ui.evdUrls[d.id]}" target="_blank" rel="noopener">Voir</a>` : ""}<button data-act="deldoc" data-k="${d.id}" aria-label="Retirer" style="color:var(--mute);font-size:20px;padding:0 4px">×</button></div>`).join("") : `<div class="alert" style="margin:6px 0">Aucun justificatif. À conserver : ${esc(J.piece)}.</div>`}
+      <label class="btn sec" style="cursor:pointer;margin-top:8px">📎 Joindre un PDF ou une photo<input type="file" multiple accept="application/pdf,image/*" data-act="evdoc" hidden></label>
+    </div>`}
+    <div class="note">Les fichiers restent sur cet appareil. Pensez à la sauvegarde complète (Mon année › Sauvegarde) pour ne pas les perdre.</div>
+    <button class="btn danger" data-act="delev">Supprimer l'opération</button>
+  </div></div>`;
+}
+async function ouvrirDetail(id) {
+  ui.evd = id; ui.evdVu = false;
+  for (const u of Object.values(ui.evdUrls || {})) URL.revokeObjectURL(u);
+  ui.evdUrls = {};
+  render();
+  const ev = Y().events.find((x) => x.id === id);
+  for (const d of ev?.docs || []) { try { const x = await docsGet(d.id); if (x) ui.evdUrls[d.id] = URL.createObjectURL(x.blob); } catch (_) {} }
+  render();
+}
+async function supprimerEvent(id) {
+  const ev = Y().events.find((x) => x.id === id);
+  for (const d of ev?.docs || []) await docsDel(d.id).catch(() => {});
+  Y().events = Y().events.filter((x) => x.id !== id);
+  sauver();
+}
+
+// ----- Dossier à envoyer par e-mail -----
+function vueDossier() {
+  const d = ui.dossier, cats = categories();
+  const anim = !d.vu; d.vu = true;
+  const p = d.pret;
+  const tot = p ? p.files.reduce((a, f) => a + f.size, 0) : 0;
+  return `<div class="sheet-bg ${anim ? "anim" : ""}" data-a="close"><div class="sheet" role="dialog" aria-label="Dossier à envoyer">
+    <div class="grab"></div>
+    <div class="row" style="justify-content:space-between"><h1 style="font-size:24px">Dossier ${S.annee}</h1><button class="hi" data-a="close" style="font-size:15px">Fermer</button></div>
+    <div class="card" style="display:flex;flex-direction:column;gap:10px">
+      <div class="hi">Que voulez-vous envoyer ?</div>
+      <div class="chips">${[...cats].map(([k, evs]) => `<button class="${d.types.includes(k) ? "on" : ""}" style="--c:${TYPES[k].c}" data-act="dtype" data-k="${k}">${esc(TYPES[k].label)} (${evs.length})</button>`).join("")}</div>
+      <div class="field" style="border:0;padding:0"><label>Indiquer l'effet sur l'impôt<small>par catégorie, dans le récapitulatif</small></label><button class="switch ${d.effet ? "on" : ""}" data-act="deffet" aria-pressed="${d.effet}" aria-label="Effet sur l'impôt"></button></div>
+      <div class="seg">${[["zip", "Un fichier ZIP"], ["fichiers", "Fichiers séparés"]].map(([k, l]) => `<button class="${d.format === k ? "on" : ""}" data-act="dformat" data-k="${k}">${l}</button>`).join("")}</div>
+    </div>
+    <div class="card" style="display:flex;flex-direction:column;gap:10px">
+      <div class="hi">Destinataire</div>
+      <input type="email" id="d.dest" data-df="dest" value="${esc(d.dest)}" placeholder="adresse e-mail" autocomplete="email" style="border:0;background:var(--soft);border-radius:12px;padding:12px;font-size:16px">
+      ${(S.destinataires || []).length ? `<div class="chips">${S.destinataires.map((m) => `<button class="${m === d.dest ? "on" : ""}" data-act="ddest" data-k="${esc(m)}">${esc(m)}</button>`).join("")}</div>` : ""}
+      ${/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(d.dest) && !(S.destinataires || []).includes(d.dest) ? `<button class="lien" style="align-self:flex-start" data-act="dmemo">Mémoriser cette adresse</button>` : ""}
+    </div>
+    ${p ? `<div class="card" style="padding:6px 16px 12px"><h2 style="font-size:14px;margin:6px 0 2px">Prêt à envoyer · ${tailleTxt(tot)}</h2>
+        ${p.liste.map((n) => `<div class="hi" style="font-size:12.5px;padding:3px 0;word-break:break-all">${esc(n)}</div>`).join("")}
+        ${tot > 20 * 1048576 ? `<div class="alert" style="margin-top:8px">Plus de 20 Mo : Mail proposera « Mail Drop » ou découpez l'envoi par catégorie.</div>` : ""}</div>
+      <button class="btn" data-act="dshare">✉️ Envoyer (Mail, Messages…)</button>
+      <button class="btn sec" data-act="ddl">Enregistrer les fichiers</button>
+      <div class="note">${d.dest ? `L'adresse ${esc(d.dest)} est copiée en touchant « Envoyer » : dans Mail, collez-la dans « À ». ` : ""}L'objet et le message sont préremplis quand l'application le permet.</div>`
+      : `<button class="btn" data-act="dprep" ${d.types.length ? "" : "disabled style='opacity:.4'"}>Préparer le dossier</button>
+      <div class="note">Silo crée un récapitulatif PDF (date, bénéficiaire, montant, case, commentaire, justificatif) et renomme chaque justificatif clairement. Tout est fait sur votre téléphone.</div>`}
+  </div></div>`;
+}
+const NOM_SIT = { celibataire: "célibataire", marie: "marié(e)", pacse: "pacsé(e)", divorce: "divorcé(e)", veuf: "veuf(ve)" };
+async function preparerDossier() {
+  const d = ui.dossier, yd = Y(), annee = S.annee, cats = categories(yd);
+  const r0 = calculer(situation(yd));
+  const prenom = yd.base.declarants[0].prenom;
+  const blocs = [
+    { t: `Justificatifs fiscaux · revenus ${annee}`, taille: 18, gras: true },
+    { t: `Déclaration ${annee + 1}${prenom && prenom !== "Vous" ? ` · ${prenom}` : ""} · foyer ${NOM_SIT[yd.base.foyer.situation] || ""} · préparé le ${dateFr(today())} avec Silo`, taille: 9.5, couleur: [0.42, 0.45, 0.5], avant: 2 },
+    { t: "Synthèse", taille: 13, gras: true, avant: 14 }, { filet: true },
+  ];
+  const sections = [], fichiers = [], noms = new Set(), corps = [];
+  for (const type of d.types) {
+    const evs = cats.get(type) || [];
+    if (!evs.length) continue;
+    const T = TYPES[type], J = JUSTIF[type];
+    const total = evs.reduce((a, e) => a + num(e.montant), 0);
+    const nb = evs.reduce((a, e) => a + (e.docs || []).length, 0);
+    const effet = d.effet ? calculer(situation(yd, new Set(evs.map((e) => e.id)))).impotNet - r0.impotNet : null;
+    const cases = [...new Set(evs.map((e) => J.cas(e)))].join(", ");
+    blocs.push({ t: `• ${T.label} (case ${cases}) : ${fmt(total, 2)} · ${evs.length} opération${evs.length > 1 ? "s" : ""} · ${nb} justificatif${nb > 1 ? "s" : ""}${effet !== null ? ` · effet sur l'impôt ${fmt(-effet)}` : ""}`, retrait: 4 });
+    corps.push(`- ${T.label} (case ${cases}) : ${fmt(total, 2)}, ${evs.length} opération${evs.length > 1 ? "s" : ""}`);
+    const sec = [{ t: `${T.label} · case ${cases}`, taille: 13, gras: true, avant: 16 }, { t: `Total ${fmt(total, 2)}${effet !== null ? ` · effet sur l'impôt ${annee} : ${fmt(-effet)}` : ""}`, taille: 9.5, couleur: [0.42, 0.45, 0.5] }, { filet: true }];
+    for (const ev of evs) {
+      sec.push({ t: `${dateFr(ev.date)} · ${ev.benef || "bénéficiaire non précisé"} · ${fmt(num(ev.montant), 2)}`, gras: true, avant: 6 });
+      if (ev.commentaire) sec.push({ t: `Commentaire : ${ev.commentaire}`, retrait: 10 });
+      const docs = ev.docs || [];
+      if (!docs.length) sec.push({ t: "Aucun justificatif joint", retrait: 10, couleur: [0.75, 0.4, 0.05] });
+      for (let k = 0; k < docs.length; k++) {
+        const doc = await docsGet(docs[k].id).catch(() => null);
+        if (!doc) { sec.push({ t: `Justificatif introuvable sur cet appareil : ${docs[k].nom}`, retrait: 10, couleur: [0.75, 0.2, 0.1] }); continue; }
+        const m = String(Math.round(num(ev.montant) * 100) / 100).replace(".", ",");
+        let base = [ev.date || annee, J.court, ev.benef ? nomPropre(ev.benef) : "", m + "€"].filter(Boolean).join("_") + (docs.length > 1 ? `_${k + 1}` : "");
+        let nom = `${base}.${extension(doc.nom, doc.type)}`, n = 2;
+        while (noms.has(nom)) nom = `${base}-${n++}.${extension(doc.nom, doc.type)}`;
+        noms.add(nom);
+        fichiers.push({ nom, blob: doc.blob, type: doc.type });
+        sec.push({ t: `Justificatif : ${nom}`, retrait: 10, couleur: [0.25, 0.3, 0.38] });
+      }
+    }
+    sections.push(...sec);
+  }
+  blocs.push(...sections, { t: "Montants saisis par le contribuable. Les cases indiquées sont celles de la déclaration de revenus (formulaire 2042 et annexes). Les effets sur l'impôt sont calculés par Silo selon le barème en vigueur ou projeté.", taille: 8.5, couleur: [0.42, 0.45, 0.5], avant: 18 });
+  const recapNom = `Recapitulatif_justificatifs_${annee}.pdf`;
+  const recap = new File([pdfTexte(blocs, { titre: `Justificatifs fiscaux - revenus ${annee}`, pied: `Silo · revenus ${annee}` })], recapNom, { type: "application/pdf" });
+  const tous = [recap, ...fichiers.map((f) => new File([f.blob], f.nom, { type: f.type || "application/octet-stream" }))];
+  let files = tous;
+  if (d.format === "zip") {
+    const contenu = await Promise.all(tous.map(async (f) => ({ nom: f.name, data: new Uint8Array(await f.arrayBuffer()) })));
+    files = [new File([zip(contenu)], `Justificatifs_${annee}.zip`, { type: "application/zip" })];
+  }
+  const sujet = `Justificatifs fiscaux – revenus ${annee}${prenom && prenom !== "Vous" ? ` – ${prenom}` : ""}`;
+  const texte = `Bonjour,\n\nVous trouverez ci-joint mes justificatifs fiscaux pour les revenus ${annee} :\n${corps.join("\n")}\n\nLe récapitulatif PDF détaille chaque opération et le nom du justificatif correspondant.\n\nCordialement`;
+  d.pret = { files, sujet, corps: texte, liste: d.format === "zip" ? [files[0].name, ...tous.map((f) => "   · " + f.name)] : tous.map((f) => f.name) };
+  render();
+}
+function telecharger(files) {
+  files.forEach((f, i) => setTimeout(() => { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 10000); }, i * 400));
 }
 
 // ----- Calcul -----
@@ -558,6 +749,11 @@ function vueSheet() {
       </div>
     </div>
     ${sh.type === "pas" ? "" : `<div class="res" id="res"><div style="background:var(--fam-l)">Impôt en ${d <= 0 ? "moins" : "plus"}<b class="${d <= 0 ? "g" : "w"}">${fmt(d)}</b></div><div>Coût réel<b>${fmt(Math.max(0, v + d))}</b></div></div>`}
+    ${sh.type === "pas" ? "" : `<div class="card" style="padding:4px 16px">
+      ${JUSTIF[sh.type].benef ? `<div class="field"><label for="sh.benef">${JUSTIF[sh.type].benef}</label><input class="txt" type="text" id="sh.benef" data-shf="benef" value="${esc(sh.benef || "")}" placeholder="facultatif"></div>` : ""}
+      <div class="field"><label for="sh.commentaire">Commentaire</label><input class="txt" type="text" id="sh.commentaire" data-shf="commentaire" value="${esc(sh.commentaire || "")}" placeholder="facultatif"></div>
+      <div class="field"><label>Justificatif<small>${(sh.files || []).length ? sh.files.map((f) => esc(f.name || "photo")).join(", ") : esc(JUSTIF[sh.type].piece)}</small></label><label class="btn sec" style="cursor:pointer;padding:8px 12px;font-size:13.5px;width:auto;flex:none;white-space:nowrap">📎 Joindre<input type="file" multiple accept="application/pdf,image/*" data-act="shdoc" hidden></label></div>
+    </div>`}
     <div class="note">💡 ${contrepartie}</div>
     <button class="btn" data-a="save" ${v > 0 ? "" : "disabled style='opacity:.4'"}>Enregistrer</button>
   </div></div>`;
@@ -596,14 +792,33 @@ function majTousLesAns(fn) { for (const a of ANNEES) fn(S.annees[a].base); }
 document.addEventListener("click", async (e) => {
   const askb = e.target.closest("[data-ask]");
   if (askb && ui.ask) { const a = ui.ask; const v = document.getElementById("askin")?.value; ui.ask = null; render(); a.resolve(askb.dataset.ask === "1" ? (a.saisie ? v || null : true) : null); return; }
-  const t = e.target.closest("[data-tab],[data-year],[data-a],[data-type],[data-open],[data-sim],[data-sw],[data-step],[data-prof],[data-del],[data-decl],[data-enf],[data-wsit],[data-act]");
+  const t = e.target.closest("[data-tab],[data-year],[data-a],[data-type],[data-open],[data-sim],[data-sw],[data-step],[data-prof],[data-del],[data-decl],[data-enf],[data-wsit],[data-act],[data-ev]");
   if (!t) return;
   const D = t.dataset;
   if (D.a === "close" && e.target !== t) return; // clic à l'intérieur de la feuille
   if (D.act) {
     const i = +D.i, c = Y().sal[i];
     switch (D.act) {
-      case "bulletin": return; // le choix du fichier est traité à « change »
+      case "bulletin": case "shdoc": case "evdoc": return;
+      case "deldoc": { const ev = Y().events.find((x) => x.id === ui.evd); ev.docs = ev.docs.filter((x) => x.id !== D.k); await docsDel(D.k).catch(() => {}); sauver(); break; }
+      case "delev": if (await demander("Supprimer cette opération ?", "L'opération et ses justificatifs seront supprimés de cet appareil.", { bouton: "Supprimer", danger: true })) { await supprimerEvent(ui.evd); ui.evd = null; } break;
+      case "dossier": { const cats = categories(); ui.dossier = { types: [...cats.keys()], effet: true, format: "zip", dest: (S.destinataires || [])[0] || "", pret: null }; break; }
+      case "dtype": { const d = ui.dossier; d.types = d.types.includes(D.k) ? d.types.filter((x) => x !== D.k) : [...d.types, D.k]; d.pret = null; break; }
+      case "deffet": ui.dossier.effet = !ui.dossier.effet; ui.dossier.pret = null; break;
+      case "dformat": ui.dossier.format = D.k; ui.dossier.pret = null; break;
+      case "ddest": ui.dossier.dest = D.k; break;
+      case "dmemo": S.destinataires = [...(S.destinataires || []), ui.dossier.dest]; sauver(); toast("Adresse mémorisée sur cet appareil"); return;
+      case "dprep": toast("Préparation du dossier…"); try { await preparerDossier(); } catch (e) { toast("Préparation impossible : " + (e.message || e)); } return;
+      case "dshare": {
+        const p = ui.dossier.pret, dest = ui.dossier.dest;
+        if (dest && navigator.clipboard) navigator.clipboard.writeText(dest).catch(() => {});
+        if (navigator.canShare && navigator.canShare({ files: p.files })) {
+          try { await navigator.share({ files: p.files, title: p.sujet, text: p.corps }); toast("Dossier partagé"); }
+          catch (e) { if (e.name !== "AbortError") telecharger(p.files); }
+        } else { telecharger(p.files); toast("Partage indisponible : fichiers enregistrés"); }
+        return;
+      }
+      case "ddl": telecharger(ui.dossier.pret.files); return; // le choix du fichier est traité à « change »
       case "salvue": ui.salVue = { ...(ui.salVue || {}), [i]: D.k }; break;
       case "clearnet": c.net = null; sauver(); break;
       case "addper": { const m = Math.min(12, Math.max(2, new Date().getMonth() + 1)); c.periodes = [...(c.periodes || []), { mois: m, brut: num(c.brut) }]; sauver(); break; }
@@ -627,7 +842,8 @@ document.addEventListener("click", async (e) => {
   if (D.wsit) { majTousLesAns((b) => (b.foyer.situation = D.wsit)); render(); return; }
   if (D.prof) { const v = !getPath(S.profil, D.prof); setPath(S.profil, D.prof, v); sauver(); render(); return; }
   if (D.step) { majTousLesAns((b) => setPath(b, D.step, Math.max(0, (getPath(b, D.step) || 0) + +D.d))); sauver(); render(); return; }
-  if (D.del) { Y().events = Y().events.filter((x) => x.id !== D.del); sauver(); render(); return; }
+  if (D.del) { await supprimerEvent(D.del); render(); return; }
+  if (D.ev) { ouvrirDetail(D.ev); return; }
   if (D.sw) {
     const b = Y().base;
     if (D.sw === "foyer.parentIsole") majTousLesAns((x) => (x.foyer.parentIsole = !x.foyer.parentIsole));
@@ -639,11 +855,16 @@ document.addEventListener("click", async (e) => {
   switch (D.a) {
     case "start": S.onboarded = true; S.tab = "annee"; sauver(); render(); break;
     case "add": { const types = typesDisponibles(); ui.sheet = { type: types.find((k) => k !== "pas") || "pas", montant: 0, date: today(), decl: 0, enfant: 1 }; render(); break; }
-    case "close": ui.sheet = null; render(); break;
-    case "save": if (num(ui.sheet.montant) > 0) { Y().events.push({ id: uid(), type: ui.sheet.type, montant: num(ui.sheet.montant), date: ui.sheet.date, decl: ui.sheet.decl || 0, enfant: ui.sheet.enfant || 1 }); ui.sheet = null; sauver(); toast("Enregistré"); } break;
+    case "close": ui.sheet = null; ui.evd = null; ui.dossier = null; render(); break;
+    case "save": if (num(ui.sheet.montant) > 0) {
+      const sh = ui.sheet;
+      const ev = { id: uid(), type: sh.type, montant: num(sh.montant), date: sh.date, decl: sh.decl || 0, enfant: sh.enfant || 1, benef: sh.type === "pas" ? "" : (sh.benef || "").trim(), commentaire: sh.type === "pas" ? "" : (sh.commentaire || "").trim(), docs: [] };
+      try { for (const f of sh.files || []) ev.docs.push(await stockerDoc(f)); } catch (_) { toast("Justificatif non enregistré : stockage indisponible"); }
+      Y().events.push(ev); ui.sheet = null; sauver(); toast("Enregistré");
+    } break;
     case "simapply": { const v = ui.simVal[ui.sim] ?? SIMS[ui.sim].def; Y().events.push({ id: uid(), type: ui.sim === "per" ? "per" : "donGeneral", montant: v, date: today(), decl: 0 }); sauver(); S.tab = "accueil"; toast("Ajouté à votre année"); break; }
     case "export": await exporter(); break;
-    case "reset": if (await demander("Effacer toutes vos données ?", "Toutes les années, saisies et événements seront supprimés de cet appareil. Exportez d'abord une sauvegarde si vous voulez les garder.", { bouton: "Tout effacer", danger: true })) { S = etatInitial(); sauver(); render(); } break;
+    case "reset": if (await demander("Effacer toutes vos données ?", "Toutes les années, saisies et événements seront supprimés de cet appareil. Exportez d'abord une sauvegarde si vous voulez les garder.", { bouton: "Tout effacer", danger: true })) { S = etatInitial(); await docsVider().catch(() => {}); sauver(); render(); } break;
   }
 });
 
@@ -653,6 +874,16 @@ document.addEventListener("change", async (e) => {
   if (t.dataset.sel) { majTousLesAns((b) => setPath(b, t.dataset.sel, t.value)); sauver(); render(); }
   if (t.dataset.date !== undefined && ui.sheet) { ui.sheet.date = t.value; render(); }
   if (t.dataset.a === "import" && t.files[0]) await importer(t.files[0]);
+  if (t.dataset.act === "shdoc" && ui.sheet) { ui.sheet.files = [...(ui.sheet.files || []), ...t.files]; render(); }
+  if (t.dataset.act === "evdoc" && ui.evd && t.files.length) {
+    const ev = Y().events.find((x) => x.id === ui.evd);
+    try { for (const f of t.files) { const d = await stockerDoc(f); ev.docs = [...(ev.docs || []), d]; ui.evdUrls[d.id] = URL.createObjectURL(f); } sauver(); toast("Justificatif ajouté"); }
+    catch (_) { toast("Justificatif non enregistré : stockage indisponible"); }
+    render();
+  }
+  if (t.dataset.shf && ui.sheet) ui.sheet[t.dataset.shf] = t.value;
+  if (t.dataset.evf && ui.evd) { const ev = Y().events.find((x) => x.id === ui.evd); const k = t.dataset.evf; ev[k] = k === "montant" ? num(t.value) : t.value.trim(); sauver(); render(); }
+  if (t.dataset.df && ui.dossier) { ui.dossier[t.dataset.df] = t.value.trim(); render(); }
   if (t.dataset.act === "bulletin" && t.files[0]) { const f = t.files[0]; t.value = ""; await importerBulletin(f, +t.dataset.i); }
   if (t.dataset.hmois) { const [i, k] = t.dataset.hmois.split("."); const h = Y().sal[+i].hausse; h[k] = +t.value; if (k === "mois" && h.versement < h.mois) h.versement = h.mois; sauver(); render(); }
   if (t.dataset.salmois) { const [i, k] = t.dataset.salmois.split(".").map(Number); Y().sal[i].periodes[k].mois = +t.value; sauver(); render(); }
@@ -692,30 +923,48 @@ async function cle(mdp, sel) {
   const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(mdp), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey({ name: "PBKDF2", salt: sel, iterations: 250000, hash: "SHA-256" }, base, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
-const b64 = (u) => btoa(String.fromCharCode(...new Uint8Array(u)));
+const b64 = (u) => { const a = new Uint8Array(u); let s = ""; for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode.apply(null, a.subarray(i, i + 32768)); return btoa(s); };
 const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+// Sauvegarde complète : un ZIP (état + justificatifs) chiffré par mot de passe.
 async function exporter() {
-  const mdp = await demander("Mot de passe de la sauvegarde", "Il chiffre le fichier et vous sera demandé pour l'importer. Sans lui, la sauvegarde est illisible, y compris pour vous.", { saisie: true, bouton: "Exporter" });
+  const mdp = await demander("Mot de passe de la sauvegarde", "Il chiffre le fichier (données et justificatifs) et vous sera demandé pour l'importer. Sans lui, la sauvegarde est illisible, y compris pour vous.", { saisie: true, bouton: "Chiffrer" });
   if (!mdp) return;
+  toast("Préparation de la sauvegarde…");
+  const docs = await docsTous().catch(() => []);
+  const enc = new TextEncoder();
+  const entrees = [{ nom: "etat.json", data: enc.encode(JSON.stringify(S)) }, { nom: "docs.json", data: enc.encode(JSON.stringify(docs.map(({ blob, ...m }) => m))) }];
+  for (const d of docs) entrees.push({ nom: "docs/" + d.id, data: new Uint8Array(await d.blob.arrayBuffer()) });
   const sel = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await cle(mdp, sel), new TextEncoder().encode(JSON.stringify(S)));
-  const contenu = JSON.stringify({ silo: 1, sel: b64(sel), iv: b64(iv), data: b64(data) });
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, await cle(mdp, sel), zip(entrees));
   const nom = `silo-sauvegarde-${today()}.silo`;
-  const file = new File([contenu], nom, { type: "application/octet-stream" });
-  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: "Sauvegarde Silo" }); return; } catch (_) { /* annulé */ } }
-  const a = document.createElement("a"); a.href = URL.createObjectURL(file); a.download = nom; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  const file = new File([JSON.stringify({ silo: 2, sel: b64(sel), iv: b64(iv), data: b64(data) })], nom, { type: "application/octet-stream" });
+  // Nouveau geste de l'utilisateur pour ouvrir le menu Partager (exigé par iOS après un traitement long).
+  if (!(await demander("Sauvegarde prête", `${docs.length} justificatif${docs.length > 1 ? "s" : ""} inclus · ${(file.size / 1048576).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo. Sur iPhone : « Enregistrer dans Fichiers » puis iCloud Drive.`, { bouton: "Enregistrer" }))) return;
+  S.derniereSauvegarde = today(); sauver();
+  if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: "Sauvegarde Silo" }); render(); return; } catch (e) { if (e.name === "AbortError") return; } }
+  telecharger([file]); render();
 }
 async function importer(file) {
   try {
     const env = JSON.parse(await file.text());
     const mdp = await demander("Mot de passe de la sauvegarde", "Saisissez le mot de passe choisi lors de l'export.", { saisie: true, bouton: "Importer" });
     if (!mdp) return;
-    const clair = await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(env.iv) }, await cle(mdp, unb64(env.sel)), unb64(env.data));
-    const s = JSON.parse(new TextDecoder().decode(clair));
+    const clair = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(env.iv) }, await cle(mdp, unb64(env.sel)), unb64(env.data)));
+    let s, docs = [];
+    if (env.silo === 2) {
+      const ent = dezip(clair), dec = new TextDecoder();
+      const lire = (n) => ent.find((e) => e.nom === n);
+      s = JSON.parse(dec.decode(lire("etat.json").data));
+      for (const m of JSON.parse(dec.decode(lire("docs.json").data))) { const e = lire("docs/" + m.id); if (e) docs.push({ ...m, blob: new Blob([e.data], { type: m.type }) }); }
+    } else s = JSON.parse(new TextDecoder().decode(clair));
     if (!s.annees) throw new Error("format");
-    S = s; sauver(); toast("Sauvegarde importée"); render();
+    await docsVider().catch(() => {});
+    for (const d of docs) await docsPut(d);
+    S = charger(s); S.derniereSauvegarde = S.derniereSauvegarde || today(); sauver(); toast(`Sauvegarde importée${docs.length ? ` · ${docs.length} justificatif${docs.length > 1 ? "s" : ""}` : ""}`); render();
   } catch (e) { toast("Import impossible : mot de passe ou fichier incorrect"); }
 }
+// Demande au navigateur de ne pas effacer les données de Silo (justificatifs compris).
+if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 render();
 if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});
