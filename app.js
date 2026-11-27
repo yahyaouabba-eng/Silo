@@ -130,7 +130,7 @@ function vueAccueil(r) {
   if (S.profil.depenses.dons) tips.push(`<button class="tip" style="background:var(--don-l)" data-tab="objectifs"><span class="k" style="color:var(--don)">Dons</span><b>${fmt(Math.max(0, R.dons.plafondAidePersonnes - num(s.dons.aidePersonnes)))}</b>à 75&nbsp;% disponibles</button>`);
   tips.push(`<button class="tip" style="background:var(--sal-l)" data-tab="calcul"><span class="k" style="color:var(--sal)">Taux marginal</span><b>${pct(r.tauxMarginal, 0)}</b>sur votre prochain euro</button>`);
   tips.push(`<button class="tip" style="background:var(--fam-l)" data-tab="calcul"><span class="k" style="color:var(--ok)">Impôt total</span><b>${fmt(Math.max(0, r.impotNet))}</b>taux moyen ${pct(r.tauxMoyen)}</button>`);
-  return `${enTete(`Votre impôt ${S.annee}`, R.libelle)}
+  return `${enTete(`Votre impôt ${S.annee}`, `Bonjour 👋 · ${R.libelle}`)}
   <div class="hero ${rembourse ? "refund" : ""}">
     <div class="hd"><span class="l">En ${sept}, ${rembourse ? "vous serez remboursé de" : "il vous restera à payer"}</span>${badge(r.statut)}</div>
     <div class="n">${fmt(Math.abs(r.solde))}</div>
@@ -373,7 +373,7 @@ function vueSheet() {
     <div class="tiles">${typesDisponibles().map((k) => { const X = TYPES[k]; return `<button class="tile ${k === sh.type ? "sel" : ""}" style="background:${X.l};--c:${X.c}" data-type="${k}"><div class="ic" style="background:${X.c}">${X.ic}</div><div>${X.label}<small>${X.sub}</small></div></button>`; }).join("")}</div>
     <div class="card" style="text-align:center">
       <div class="hi">${T.q}</div>
-      <input class="big" id="amount" type="text" inputmode="decimal" value="${v ? e0(v) : ""}" placeholder="0" data-amount aria-label="Montant"><div class="hi" style="margin-top:-4px">euros</div>
+      <input class="big" id="amount" type="text" inputmode="decimal" value="${v ? fmt(v) : ""}" placeholder="0 €" data-amount aria-label="Montant en euros">
       <input type="range" min="0" max="${T.max}" step="${T.max > 5000 ? 100 : 10}" value="${Math.min(v, T.max)}" data-slide style="--c:${T.c};--p:${p}%" aria-label="Montant">
       <div class="row" style="justify-content:space-between;gap:8px;margin-top:8px">
         <input type="date" value="${sh.date}" data-date style="border:0;background:var(--soft);border-radius:10px;padding:8px;font-size:14px">
